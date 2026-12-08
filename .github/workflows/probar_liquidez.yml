@@ -26,14 +26,18 @@ jobs:
       - name: Probar reporte publico IRL
         shell: bash
         run: |
-          python <<'PY'
+          python -u <<'PY'
           from playwright.sync_api import sync_playwright
+          import re
+          import json
+          from pathlib import Path
 
           URL = "https://www.superfinanciera.gov.co/powerbi/reportes/530"
           resultados = []
+          consultas = []
 
           def procesar(response):
-              if not response.url.endswith("/public/query"):
+              if "/public/query" not in response.url:
                   return
 
               print("Respuesta Power BI:", response.status)
@@ -47,8 +51,10 @@ jobs:
                   for registro in contenido.get("results", []):
                       datos = registro.get("result", {}).get("data", {})
                       campos = datos.get("descriptor", {}).get("Select", [])
-
                       nombres = [c.get("Name", "") for c in campos]
+
+                      consultas.append(nombres)
+                      print("Campos recibidos:", nombres)
 
                       if not any("IRL_EntidadGrupo.IRL" in n for n in nombres):
                           continue
@@ -59,42 +65,114 @@ jobs:
 
                               if filas:
                                   resultados.append(len(filas))
-                                  print("Registros IRL recibidos:", len(filas))
+                                  print("Registros IRL:", len(filas))
 
               except Exception as error:
                   print("Error de lectura:", type(error).__name__)
 
+          def pulsar_ver_datos(pagina):
+              for marco in pagina.frames:
+                  candidatos = [
+                      marco.get_by_role(
+                          "button",
+                          name=re.compile(r"VER\s+DATOS", re.I)
+                      ),
+                      marco.get_by_text(
+                          re.compile(r"^\s*VER\s+DATOS\s*$", re.I)
+                      ),
+                      marco.locator('[aria-label*="VER DATOS" i]'),
+                      marco.locator('[title*="VER DATOS" i]')
+                  ]
+
+                  for candidato in candidatos:
+                      try:
+                          if candidato.count() > 0:
+                              elemento = candidato.first
+
+                              if elemento.is_visible():
+                                  elemento.click(timeout=5000)
+                                  print("Boton VER DATOS pulsado")
+                                  return True
+
+                      except Exception:
+                          continue
+
+              return False
+
           with sync_playwright() as p:
               navegador = p.chromium.launch(headless=True)
-              pagina = navegador.new_page(locale="es-CO")
+
+              pagina = navegador.new_page(
+                  locale="es-CO",
+                  viewport={"width": 1920, "height": 1080}
+              )
+
               pagina.on("response", procesar)
 
-              print("Abriendo reporte oficial...")
-
               try:
+                  print("Abriendo reporte oficial...")
+
                   pagina.goto(
                       URL,
                       wait_until="domcontentloaded",
                       timeout=90000
                   )
 
-                  for _ in range(36):
-                      pagina.wait_for_timeout(5000)
+                  pulsado = False
+
+                  for intento in range(30):
+                      pagina.wait_for_timeout(4000)
 
                       if resultados:
                           break
 
+                      if not pulsado:
+                          pulsado = pulsar_ver_datos(pagina)
+
+                      print(
+                          "Intento:", intento + 1,
+                          "Marcos:", len(pagina.frames),
+                          "Consultas:", len(consultas),
+                          "Boton pulsado:", pulsado
+                      )
+
                   print("Titulo:", pagina.title())
-                  print("Marcos encontrados:", len(pagina.frames))
+                  print("Total consultas:", len(consultas))
+
+                  if not resultados:
+                      pagina.screenshot(
+                          path="diagnostico_irl.png",
+                          full_page=True
+                      )
+
+                      Path("consultas_irl.json").write_text(
+                          json.dumps(
+                              consultas,
+                              ensure_ascii=False,
+                              indent=2
+                          ),
+                          encoding="utf-8"
+                      )
 
               finally:
                   navegador.close()
 
           if not resultados:
               raise SystemExit(
-                  "PRUEBA NO CONCLUYENTE: no se recibieron datos IRL."
+                  "PRUEBA NO CONCLUYENTE: tabla IRL no encontrada."
               )
 
           print("PRUEBA EXITOSA")
           print("Registros recibidos:", max(resultados))
           PY
+
+      - name: Guardar diagnostico
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico-liquidez
+          path: |
+            diagnostico_irl.png
+            consultas_irl.json
+          retention-days: 3
+          if-no-files-found: ignore
