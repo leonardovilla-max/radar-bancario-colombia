@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../services/bank_directory.dart';
 import '../services/solvency_service.dart';
+import '../services/financial_indicators_service.dart';
 
 class DirectoryScreen extends StatefulWidget {
   const DirectoryScreen({super.key});
@@ -16,6 +17,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   bool cargando = true;
   String? error;
   String? errorSolvencia;
+  String? errorCartera;
   String filtro = 'Todas';
 
   @override
@@ -45,6 +47,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       cargando = true;
       error = null;
       errorSolvencia = null;
+      errorCartera = null;
     });
 
     try {
@@ -60,6 +63,18 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         falloSolvencia = e.toString();
       }
 
+      List<Map<String, dynamic>> cartera = [];
+      String? falloCartera;
+      try {
+        cartera = await FinancialIndicatorsService.obtenerIndicadoresActuales();
+      } catch (e) {
+        falloCartera = e.toString();
+      }
+      final mapaCartera = {
+        for (final registro in cartera)
+          registro['identificador'].toString(): registro,
+      };
+
       final mapaSolvencia = {
         for (final registro in solvencia)
           registro['identificador'].toString(): registro,
@@ -72,6 +87,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
 
         return <String, dynamic>{
           ...entidad,
+          'cartera': mapaCartera[codigo],
           'solvencia_basica': registro?['solvencia_basica'],
           'solvencia_total': registro?['solvencia_total'],
           'fecha_solvencia': registro?['fecha'],
@@ -87,6 +103,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       setState(() {
         entidades = resultado;
         errorSolvencia = falloSolvencia;
+        errorCartera = falloCartera;
         cargando = false;
       });
     } catch (e) {
@@ -121,6 +138,19 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
     );
   }
 
+  void abrirHistoricoCartera(Map<String, dynamic> entidad) {
+    final tipo = int.tryParse(entidad['tipoentidad'].toString());
+    final codigo = int.tryParse(entidad['codigoentidad'].toString());
+    if (tipo == null || codigo == null) return;
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (context) => PortfolioHistoryScreen(
+        nombre: entidad['nombreentidad'].toString(),
+        tipoEntidad: tipo,
+        codigoEntidad: codigo,
+      ),
+    ));
+  }
+
   Widget indicador(String nombre, dynamic valor) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -153,6 +183,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         entidad['solvencia_completa'] == true;
 
     final antiguedad = entidad['antiguedad_solvencia'];
+    final cartera = entidad['cartera'] as Map<String, dynamic>?;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -267,6 +298,29 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               ),
             ),
             const Divider(height: 28),
+            const Text('CALIDAD DE CARTERA', style: TextStyle(
+              fontSize: 18, fontWeight: FontWeight.bold,
+            )),
+            const SizedBox(height: 12),
+            if (cartera == null)
+              const Text('Información de cartera no disponible',
+                style: TextStyle(fontSize: 17)),
+            if (cartera != null) ...[
+              Wrap(spacing: 32, runSpacing: 12, children: [
+                indicador('Morosidad', cartera['morosidad']),
+                indicador('Cobertura por morosidad', cartera['cobertura_morosidad']),
+                indicador('Calidad de cartera', cartera['calidad_cartera']),
+              ]),
+              const SizedBox(height: 12),
+              PortfolioMetadata(registro: cartera),
+            ],
+            const SizedBox(height: 12),
+            SizedBox(width: double.infinity, child: ElevatedButton(
+              onPressed: () => abrirHistoricoCartera(entidad),
+              child: const Padding(padding: EdgeInsets.all(12),
+                child: Text('Ver histórico de cartera', style: TextStyle(fontSize: 18))),
+            )),
+            const Divider(height: 28),
             const Text(
               'Salud financiera: Sin evaluar',
               style: TextStyle(
@@ -292,6 +346,11 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
     final conSolvencia = entidades.where(
           (e) => e['solvencia_completa'] == true,
     ).length;
+
+    final conCartera = entidades.where((e) {
+      final c = e['cartera'];
+      return c is Map && c['morosidad'] != null && c['cobertura_morosidad'] != null;
+    }).length;
 
     final vigentes = entidades.isNotEmpty &&
         entidades.every(
@@ -404,6 +463,13 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                     fontSize: 16,
                   ),
                 ),
+                Text('Con datos de morosidad y cobertura: '
+                    '$conCartera de ${entidades.length}',
+                    style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+                if (errorCartera != null)
+                  const Padding(padding: EdgeInsets.only(top: 10),
+                    child: Text('No fue posible actualizar la cartera. '
+                      'El directorio continúa disponible.', style: TextStyle(fontSize: 17))),
                 if (errorSolvencia != null)
                   const Padding(
                     padding: EdgeInsets.only(top: 10),
@@ -783,6 +849,104 @@ class _SolvencyHistoryScreenState
           ),
         ],
       ),
+    );
+  }
+}
+
+class PortfolioMetadata extends StatelessWidget {
+  final Map<String, dynamic> registro;
+  const PortfolioMetadata({super.key, required this.registro});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('Periodo del archivo: ${registro['periodo'] ?? 'No disponible'}',
+        style: const TextStyle(fontSize: 16)),
+      Text('Fecha interna: ${registro['fecha_interna'] ?? 'No disponible'}',
+        style: const TextStyle(fontSize: 16)),
+      Text('Encabezado oficial: ${registro['encabezado_fecha'] ?? 'No disponible'}',
+        style: const TextStyle(fontSize: 16)),
+      Text(registro['fecha_corte_confirmada'] == true
+          ? 'Fecha de corte confirmada'
+          : 'Información preliminar: fecha de corte pendiente de confirmar',
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+      if (registro['datos_completos'] != true)
+        const Text('Información incompleta', style: TextStyle(fontSize: 16)),
+      if (registro['requiere_revision'] == true)
+        const Text('Datos pendientes de revisión', style: TextStyle(fontSize: 16)),
+      const Text('Fuente: Superintendencia Financiera de Colombia',
+        style: TextStyle(fontSize: 15)),
+    ]);
+  }
+}
+
+class PortfolioHistoryScreen extends StatefulWidget {
+  final String nombre;
+  final int tipoEntidad;
+  final int codigoEntidad;
+  const PortfolioHistoryScreen({super.key, required this.nombre,
+    required this.tipoEntidad, required this.codigoEntidad});
+
+  @override
+  State<PortfolioHistoryScreen> createState() => _PortfolioHistoryScreenState();
+}
+
+class _PortfolioHistoryScreenState extends State<PortfolioHistoryScreen> {
+  bool cargando = true;
+  String? error;
+  List<Map<String, dynamic>> historico = [];
+
+  @override
+  void initState() {
+    super.initState();
+    cargar();
+  }
+
+  Future<void> cargar() async {
+    setState(() { cargando = true; error = null; });
+    try {
+      final datos = await FinancialIndicatorsService.obtenerHistorico(
+        tipoEntidad: widget.tipoEntidad, codigoEntidad: widget.codigoEntidad, meses: 24);
+      if (!mounted) return;
+      setState(() { historico = datos; cargando = false; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { error = e.toString(); cargando = false; });
+    }
+  }
+
+  String porcentaje(dynamic valor) => valor is num
+      ? '${valor.toStringAsFixed(2).replaceAll('.', ',')} %' : 'No disponible';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Histórico de cartera'),
+        backgroundColor: const Color(0xFF102A43), foregroundColor: Colors.white,
+        actions: [IconButton(onPressed: cargando ? null : cargar,
+          icon: const Icon(Icons.refresh), tooltip: 'Actualizar')]),
+      body: cargando ? const Center(child: CircularProgressIndicator())
+        : error != null ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('No fue posible consultar el histórico'),
+          ElevatedButton(onPressed: cargar, child: const Text('Reintentar')),
+        ])) : ListView(padding: const EdgeInsets.all(16), children: [
+          Text(widget.nombre, style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 12),
+          Text('Periodos disponibles: ${historico.length} de 24', style: const TextStyle(fontSize: 19)),
+          const Text('Los periodos faltantes no equivalen a valores cero. '
+            'No se generan alertas con datos preliminares.', style: TextStyle(fontSize: 16)),
+          if (historico.isEmpty) const Text('No hay registros disponibles.'),
+          for (final registro in historico)
+            Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Morosidad: ${porcentaje(registro['morosidad'])}', style: const TextStyle(fontSize: 20)),
+                Text('Cobertura por morosidad: ${porcentaje(registro['cobertura_morosidad'])}', style: const TextStyle(fontSize: 20)),
+                Text('Calidad de cartera: ${porcentaje(registro['calidad_cartera'])}', style: const TextStyle(fontSize: 20)),
+                const SizedBox(height: 10),
+                PortfolioMetadata(registro: registro),
+              ],
+            ))),
+        ]),
     );
   }
 }
