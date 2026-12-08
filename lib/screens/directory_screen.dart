@@ -320,6 +320,33 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               child: const Padding(padding: EdgeInsets.all(12),
                 child: Text('Ver histórico de cartera', style: TextStyle(fontSize: 18))),
             )),
+            for (final grupo in gruposFinancieros.entries) ...[
+              const Divider(height: 28),
+              Text(grupo.key, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              Wrap(spacing: 32, runSpacing: 12, children: [
+                for (final campo in grupo.value.entries)
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(campo.value, style: const TextStyle(fontSize: 16)),
+                    Text(formatoFinanciero(campo.key, cartera?[campo.key]),
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFF102A43))),
+                  ]),
+              ]),
+              Text('Periodo: ${cartera?['periodo'] ?? 'No disponible'}', style: const TextStyle(fontSize: 16)),
+              const Text('Fuente: Superintendencia Financiera. Datos preliminares.', style: TextStyle(fontSize: 15)),
+              const SizedBox(height: 12),
+              SizedBox(width: double.infinity, child: ElevatedButton(
+                onPressed: () {
+                  final tipo = int.tryParse(entidad['tipoentidad'].toString());
+                  final codigo = int.tryParse(entidad['codigoentidad'].toString());
+                  if (tipo == null || codigo == null) return;
+                  Navigator.of(context).push(MaterialPageRoute(builder: (context) => PortfolioHistoryScreen(
+                    nombre: entidad['nombreentidad'].toString(), tipoEntidad: tipo,
+                    codigoEntidad: codigo, grupo: grupo.key)));
+                },
+                child: Padding(padding: const EdgeInsets.all(12), child: Text('Ver histórico de ${grupo.key.toLowerCase()}', style: const TextStyle(fontSize: 18))),
+              )),
+            ],
             const Divider(height: 28),
             const Text(
               'Salud financiera: Sin evaluar',
@@ -884,7 +911,8 @@ class PortfolioHistoryScreen extends StatefulWidget {
   final String nombre;
   final int tipoEntidad;
   final int codigoEntidad;
-  const PortfolioHistoryScreen({super.key, required this.nombre,
+  final String grupo;
+  const PortfolioHistoryScreen({super.key, required this.nombre, this.grupo = 'CARTERA',
     required this.tipoEntidad, required this.codigoEntidad});
 
   @override
@@ -915,13 +943,37 @@ class _PortfolioHistoryScreenState extends State<PortfolioHistoryScreen> {
     }
   }
 
-  String porcentaje(dynamic valor) => valor is num
-      ? '${valor.toStringAsFixed(2).replaceAll('.', ',')} %' : 'No disponible';
+  Map<String, String> get campos => gruposFinancieros[widget.grupo] ?? const {
+    'morosidad': 'Morosidad', 'cobertura_morosidad': 'Cobertura por morosidad',
+    'calidad_cartera': 'Calidad de cartera',
+  };
+
+  String variacion(String campo, int meses) {
+    if (historico.isEmpty) return 'No disponible';
+    final actual = historico.first;
+    final fecha = DateTime.tryParse('${actual['periodo']}-01');
+    if (fecha == null) return 'No disponible';
+    final objetivo = FinancialIndicatorsService.formatoPeriodo(DateTime(fecha.year, fecha.month - meses, 1));
+    for (final anterior in historico) {
+      if (anterior['periodo'] != objetivo) continue;
+      final a = actual[campo];
+      final b = anterior[campo];
+      if (a is! num || b is! num) return 'No disponible';
+      // Los resultados pueden ser acumulados: no comparar meses de distinta duración.
+      if (campo == 'resultado_millones' && meses != 12) return 'No comparable';
+      final diferencia = a - b;
+      if (!campo.endsWith('_millones')) {
+        return '${diferencia > 0 ? '+' : ''}${diferencia.toStringAsFixed(2).replaceAll('.', ',')} pp';
+      }
+      return '${diferencia > 0 ? '+' : ''}${formatoFinanciero(campo, diferencia)}';
+    }
+    return 'No disponible';
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Histórico de cartera'),
+      appBar: AppBar(title: Text('Histórico de ${widget.grupo.toLowerCase()}'),
         backgroundColor: const Color(0xFF102A43), foregroundColor: Colors.white,
         actions: [IconButton(onPressed: cargando ? null : cargar,
           icon: const Icon(Icons.refresh), tooltip: 'Actualizar')]),
@@ -936,12 +988,23 @@ class _PortfolioHistoryScreenState extends State<PortfolioHistoryScreen> {
           const Text('Los periodos faltantes no equivalen a valores cero. '
             'No se generan alertas con datos preliminares.', style: TextStyle(fontSize: 16)),
           if (historico.isEmpty) const Text('No hay registros disponibles.'),
+           if (historico.isNotEmpty) Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
+             crossAxisAlignment: CrossAxisAlignment.start, children: [
+               Text('Variaciones respecto a ${historico.first['periodo']}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+               const Text('pp = puntos porcentuales. Importes en millones de COP. ROA, ROE y resultado: periodicidad pendiente de validar. Comparaciones descriptivas, no alertas.'),
+               for (final campo in campos.entries) ...[
+                 const SizedBox(height: 12),
+                 Text(campo.value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                 for (final meses in [1, 3, 6, 12])
+                   Text('$meses meses: ${variacion(campo.key, meses)}', style: const TextStyle(fontSize: 17)),
+               ],
+             ],
+           ))),
           for (final registro in historico)
             Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(
               crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Morosidad: ${porcentaje(registro['morosidad'])}', style: const TextStyle(fontSize: 20)),
-                Text('Cobertura por morosidad: ${porcentaje(registro['cobertura_morosidad'])}', style: const TextStyle(fontSize: 20)),
-                Text('Calidad de cartera: ${porcentaje(registro['calidad_cartera'])}', style: const TextStyle(fontSize: 20)),
+                for (final campo in campos.entries)
+                  Text('${campo.value}: ${formatoFinanciero(campo.key, registro[campo.key])}', style: const TextStyle(fontSize: 20)),
                 const SizedBox(height: 10),
                 PortfolioMetadata(registro: registro),
               ],
@@ -949,4 +1012,18 @@ class _PortfolioHistoryScreenState extends State<PortfolioHistoryScreen> {
         ]),
     );
   }
+}
+
+const gruposFinancieros = <String, Map<String, String>>{
+  'RENTABILIDAD': {'roa': 'ROA', 'roe': 'ROE', 'resultado_millones': 'Resultado financiero'},
+  'PATRIMONIO': {'patrimonio_millones': 'Patrimonio', 'activos_millones': 'Activos', 'pasivos_millones': 'Pasivos'},
+  'DEPÓSITOS': {'depositos_ahorro_millones': 'Ahorros', 'cdt_millones': 'CDT', 'depositos_corriente_millones': 'Cuentas corrientes'},
+};
+
+String formatoFinanciero(String campo, dynamic valor) {
+  if (valor is! num || !valor.isFinite) return 'No disponible';
+  if (!campo.endsWith('_millones')) return '${valor.toStringAsFixed(2).replaceAll('.', ',')} %';
+  final digitos = valor.abs().toStringAsFixed(0);
+  final texto = digitos.replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => '.');
+  return '${valor < 0 ? '-' : ''}\$$texto millones';
 }

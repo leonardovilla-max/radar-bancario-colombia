@@ -20,6 +20,16 @@ class FinancialIndicatorsService {
     'cobertura_cartera_cde',
   ];
 
+  static const List<String> indicadoresRentabilidad = [
+    'roa', 'roe', 'resultado_millones',
+  ];
+  static const List<String> indicadoresPatrimonio = [
+    'patrimonio_millones', 'activos_millones', 'pasivos_millones',
+  ];
+  static const List<String> indicadoresDepositos = [
+    'depositos_ahorro_millones', 'cdt_millones', 'depositos_corriente_millones',
+  ];
+
   static String formatoPeriodo(DateTime fecha) {
     return '${fecha.year}-'
         '${fecha.month.toString().padLeft(2, '0')}';
@@ -119,7 +129,7 @@ class FinancialIndicatorsService {
         'estado_financiero': 'Sin evaluar',
       };
 
-      for (final indicador in indicadoresCartera) {
+      for (final indicador in [...indicadoresCartera, ...indicadoresRentabilidad, ...indicadoresPatrimonio, ...indicadoresDepositos]) {
         registro[indicador] =
             convertirNumero(entidad[indicador]);
       }
