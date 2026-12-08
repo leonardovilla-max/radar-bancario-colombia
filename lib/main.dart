@@ -1,6 +1,7 @@
 
 import 'package:material_ui/material_ui.dart';
 import 'screens/cdt_screen.dart';
+import 'screens/directory_screen.dart';
 
 void main() {
   runApp(const MyApp());
@@ -63,8 +64,8 @@ class RadarHome extends StatelessWidget {
                 child: Padding(
                   padding: EdgeInsets.all(20),
                   child: Text(
-                    'Indicadores de riesgo bancario '
-                        'pendientes de conexión.',
+                    'Directorio financiero conectado.\n'
+                        'Indicadores de riesgo pendientes de evaluación.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 20),
                   ),
@@ -76,7 +77,8 @@ class RadarHome extends StatelessWidget {
                 context,
                 Icons.account_balance,
                 '¿Cómo está mi banco?',
-                'Consulta la salud financiera de los bancos',
+                'Consulta el directorio de entidades financieras',
+                pantalla: const DirectoryScreen(),
               ),
 
               menu(
@@ -110,7 +112,7 @@ class RadarHome extends StatelessWidget {
 
               const SizedBox(height: 20),
               const Text(
-                'Versión 0.2 - Prototipo de desarrollo',
+                'Versión 0.3 - Prototipo de desarrollo',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 14),
               ),
