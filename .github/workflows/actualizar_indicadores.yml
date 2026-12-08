@@ -261,6 +261,28 @@ jobs:
                       coincidencias[0], es_porcentaje
                   )
 
+              # Indicadores adicionales: etiqueta exacta y columna de origen.
+              adicionales = {
+                  "patrimonio_millones": (1, "PATRIMONIO", False),
+                  "activos_millones": (1, "ACTIVOS", False),
+                  "pasivos_millones": (1, "PASIVOS", False),
+                  "resultado_millones": (1, "GANANCIAS (EXCEDENTES) Y PERDIDAS", False),
+                  "roe": (2, "UTILIDAD/PATRIMONIO", True),
+                  "roa": (2, "UTILIDAD/ACTIVO", True),
+                  "depositos_ahorro_millones": (3, "DEPOSITOS DE AHORRO", False),
+                  "cdt_millones": (3, "CERTIFICADOS DE DEPOSITO A TERMINO", False),
+                  "depositos_corriente_millones": (3, "DEPOSITOS EN CUENTA CORRIENTE", False),
+              }
+              incidencias_indicadores = []
+              for clave, (columna_etiqueta, etiqueta, es_porcentaje) in adicionales.items():
+                  coincidencias = [fila for fila in range(13, total_filas + 1)
+                                   if normalizar(celda(fila, columna_etiqueta)) == etiqueta]
+                  if len(coincidencias) == 1:
+                      ubicaciones[clave] = (coincidencias[0], es_porcentaje)
+                  else:
+                      incidencias_indicadores.append(clave)
+                      print("Indicador adicional no localizado o ambiguo:", periodo, clave)
+
               entidades = {}
 
               for columna in range(4, columnas + 1):
@@ -299,6 +321,9 @@ jobs:
                           else numero(valor)
                       )
 
+                  for clave in adicionales:
+                      registro.setdefault(clave, None)
+
                   registro["requiere_revision"] = (
                       registro["morosidad"] in (None, 0)
                       or registro["cobertura_morosidad"] in (None, 0)
@@ -330,6 +355,8 @@ jobs:
                   raise RuntimeError("Cobertura histórica insuficiente")
 
               resultado = {
+                  "version_esquema": 2,
+                  "indicadores_adicionales_pendientes": incidencias_indicadores,
                   "fuente": FUENTE,
                   "url_descarga": url,
                   "archivo_original": nombre,
@@ -386,8 +413,13 @@ jobs:
           for periodo in objetivo:
               archivo = carpeta / f"{periodo}.json"
               if archivo.exists() and periodo != ultimo:
-                  print("Periodo ya almacenado:", periodo)
-                  continue
+                  try:
+                      anterior = json.loads(archivo.read_text(encoding="utf-8"))
+                      if anterior.get("version_esquema") == 2 and not anterior.get("indicadores_adicionales_pendientes"):
+                          print("Periodo ya actualizado:", periodo)
+                          continue
+                  except (ValueError, OSError):
+                      pass
               if periodo not in candidatos:
                   fallos[periodo] = "Archivo no localizado"
                   continue
