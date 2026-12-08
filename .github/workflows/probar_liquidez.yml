@@ -1,0 +1,100 @@
+
+name: Probar liquidez SFC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar Playwright
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Probar reporte publico IRL
+        shell: bash
+        run: |
+          python <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          URL = "https://www.superfinanciera.gov.co/powerbi/reportes/530"
+          resultados = []
+
+          def procesar(response):
+              if not response.url.endswith("/public/query"):
+                  return
+
+              print("Respuesta Power BI:", response.status)
+
+              if response.status != 200:
+                  return
+
+              try:
+                  contenido = response.json()
+
+                  for registro in contenido.get("results", []):
+                      datos = registro.get("result", {}).get("data", {})
+                      campos = datos.get("descriptor", {}).get("Select", [])
+
+                      nombres = [c.get("Name", "") for c in campos]
+
+                      if not any("IRL_EntidadGrupo.IRL" in n for n in nombres):
+                          continue
+
+                      for ds in datos.get("dsr", {}).get("DS", []):
+                          for ph in ds.get("PH", []):
+                              filas = ph.get("DM0", [])
+
+                              if filas:
+                                  resultados.append(len(filas))
+                                  print("Registros IRL recibidos:", len(filas))
+
+              except Exception as error:
+                  print("Error de lectura:", type(error).__name__)
+
+          with sync_playwright() as p:
+              navegador = p.chromium.launch(headless=True)
+              pagina = navegador.new_page(locale="es-CO")
+              pagina.on("response", procesar)
+
+              print("Abriendo reporte oficial...")
+
+              try:
+                  pagina.goto(
+                      URL,
+                      wait_until="domcontentloaded",
+                      timeout=90000
+                  )
+
+                  for _ in range(36):
+                      pagina.wait_for_timeout(5000)
+
+                      if resultados:
+                          break
+
+                  print("Titulo:", pagina.title())
+                  print("Marcos encontrados:", len(pagina.frames))
+
+              finally:
+                  navegador.close()
+
+          if not resultados:
+              raise SystemExit(
+                  "PRUEBA NO CONCLUYENTE: no se recibieron datos IRL."
+              )
+
+          print("PRUEBA EXITOSA")
+          print("Registros recibidos:", max(resultados))
+          PY
