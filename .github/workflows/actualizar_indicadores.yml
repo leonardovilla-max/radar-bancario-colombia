@@ -15,7 +15,7 @@ concurrency:
 jobs:
   actualizar:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
       - name: Descargar repositorio
@@ -98,310 +98,316 @@ jobs:
               )
 
           pagina, _ = descargar(FUENTE)
-          pagina = html.unescape(
-              pagina.decode("utf-8", errors="replace")
-          )
-
-          ids = list(dict.fromkeys(
-              re.findall(r"idFile=(\d+)", pagina)
-          ))
-
+          pagina = html.unescape(pagina.decode("utf-8", errors="replace"))
+          ids = list(dict.fromkeys(re.findall(r"idFile=(\d+)", pagina)))
           if not ids:
-              raise RuntimeError(
-                  "No se encontraron archivos oficiales"
-              )
-
-          candidatos = []
-
-          for identificador in ids:
-              url = (
-                  "https://www.superfinanciera.gov.co"
-                  "/loader.php?lServicio=Tools2"
-                  "&lTipo=descargas"
-                  "&lFuncion=descargar"
-                  f"&idFile={identificador}"
-              )
-
-              try:
-                  contenido, nombre = descargar(url)
-              except Exception as error:
-                  print("Descarga fallida:", identificador, error)
-                  continue
-
-              coincidencia = re.fullmatch(
-                  r"ig_(\d{4})_(0[1-9]|1[0-2])"
-                  r"\.(zip|xls|xlsx)",
-                  nombre,
-                  re.IGNORECASE
-              )
-
-              if coincidencia:
-                  periodo = (
-                      coincidencia.group(1) + "-"
-                      + coincidencia.group(2)
-                  )
-
-                  candidatos.append(
-                      (periodo, nombre, url, contenido)
-                  )
-
-                  print("Archivo encontrado:", nombre)
-
-              if len(candidatos) >= 3:
-                  break
-
-          if not candidatos:
-              raise RuntimeError(
-                  "No se encontraron indicadores gerenciales"
-              )
-
-          periodo, nombre, url, contenido = max(
-              candidatos, key=lambda x: x[0]
-          )
-
-          if nombre.lower().endswith(".zip"):
-              with zipfile.ZipFile(
-                  io.BytesIO(contenido)
-              ) as comprimido:
-
-                  archivos = [
-                      n for n in comprimido.namelist()
-                      if re.fullmatch(
-                          rf"ig_{periodo.replace('-', '_')}"
-                          r"\.xlsx?",
-                          Path(n).name,
-                          re.IGNORECASE
-                      )
-                  ]
-
-                  if len(archivos) != 1:
-                      raise RuntimeError(
-                          "Contenido ZIP inesperado"
-                      )
-
-                  nombre = archivos[0]
-                  contenido = comprimido.read(nombre)
-
-          if nombre.lower().endswith(".xlsx"):
-              libro = openpyxl.load_workbook(
-                  io.BytesIO(contenido),
-                  data_only=True
-              )
-
-              hoja = libro["Presentación"]
-
-              filas = list(
-                  hoja.iter_rows(values_only=True)
-              )
-
-              def celda(fila, columna):
-                  return filas[fila - 1][columna - 1]
-
-              columnas = hoja.max_column
-              total_filas = hoja.max_row
-
-              def fecha_celda(columna):
-                  valor = celda(12, columna)
-                  if isinstance(valor, datetime):
-                      return valor.date().isoformat()
-                  return str(valor)
-
-          else:
-              libro = xlrd.open_workbook(
-                  file_contents=contenido
-              )
-
-              hoja = libro.sheet_by_name("Presentación")
-
-              def celda(fila, columna):
-                  return hoja.cell_value(
-                      fila - 1, columna - 1
-                  )
-
-              columnas = hoja.ncols
-              total_filas = hoja.nrows
-
-              def fecha_celda(columna):
-                  valor = hoja.cell(11, columna - 1)
-                  if valor.ctype == xlrd.XL_CELL_DATE:
-                      return xlrd.xldate_as_datetime(
-                          valor.value, libro.datemode
-                      ).date().isoformat()
-                  return str(valor.value)
-
-          encabezados = {
-              2: "TIPO",
-              6: "CODIGO",
-              11: "NOMBRE DE LA ENTIDAD"
-          }
-
-          for fila, esperado in encabezados.items():
-              if normalizar(celda(fila, 3)) != esperado:
-                  raise RuntimeError(
-                      f"Encabezado inesperado: fila {fila}"
-                  )
-
-          indicadores = {
-              "cartera_vencida_millones": (
-                  "CARTERA Y LEASING VENCIDO POR MOROSIDAD",
-                  False
-              ),
-              "morosidad": (
-                  "MOROSIDAD", True
-              ),
-              "cobertura_morosidad": (
-                  "CUBRIMIENTO POR MOROSIDAD", True
-              ),
-              "calidad_cartera_con_castigos": (
-                  "INDICADOR DE CALIDAD DE CARTERA (CON CASTIGOS)",
-                  True
-              ),
-              "calidad_cartera": (
-                  "CALIDAD DE CARTERA", True
-              ),
-              "calidad_cartera_calificacion": (
-                  "CALIDAD DE CARTERA POR CALIFICACION", True
-              ),
-              "cobertura_cartera_cde": (
-                  "COBERTURA DE CARTERA C, D Y E", True
-              )
-          }
-
-          ubicaciones = {}
-
-          for clave, (etiqueta, es_porcentaje) in indicadores.items():
-              coincidencias = [
-                  fila
-                  for fila in range(13, total_filas + 1)
-                  if normalizar(celda(fila, 2)) == etiqueta
-              ]
-
-              if len(coincidencias) != 1:
-                  raise RuntimeError(
-                      f"Indicador ambiguo o ausente: {etiqueta}"
-                  )
-
-              ubicaciones[clave] = (
-                  coincidencias[0], es_porcentaje
-              )
-
-          entidades = {}
-
-          for columna in range(4, columnas + 1):
-              tipo = entero(celda(2, columna))
-              codigo = entero(celda(6, columna))
-
-              if tipo not in (1, 2, 4):
-                  continue
-
-              if codigo is None or codigo <= 0:
-                  continue
-
-              identificador = f"{tipo}:{codigo}"
-
-              if identificador in entidades:
-                  raise RuntimeError(
-                      f"Entidad duplicada: {identificador}"
-                  )
-
-              registro = {
-                  "identificador": identificador,
-                  "tipo_entidad": tipo,
-                  "codigo_entidad": codigo,
-                  "nombre_entidad": str(
-                      celda(11, columna)
-                  ).strip(),
-                  "fecha_interna": fecha_celda(columna)
-              }
-
-              for clave, (fila, es_porcentaje) in ubicaciones.items():
-                  valor = celda(fila, columna)
-
-                  registro[clave] = (
-                      porcentaje(valor)
-                      if es_porcentaje
-                      else numero(valor)
-                  )
-
-              registro["requiere_revision"] = (
-                  registro["morosidad"] in (None, 0)
-                  or registro["cobertura_morosidad"] in (None, 0)
-              )
-
-              entidades[identificador] = registro
-
-          esperadas = {
-              "1:1", "1:2", "1:6", "1:7", "1:12",
-              "1:13", "1:23", "1:30", "1:39",
-              "1:43", "1:49", "1:51", "1:52",
-              "1:53", "1:54", "1:55", "1:56",
-              "1:57", "1:58", "1:59", "1:60",
-              "1:62", "1:63", "1:65", "1:66",
-              "1:67", "1:68", "2:11", "4:26",
-              "4:31", "4:46", "4:108", "4:117",
-              "4:118", "4:120", "4:121", "4:122",
-              "4:127", "4:128", "4:129", "4:132"
-          }
-
-          faltantes = esperadas - entidades.keys()
-
-          if faltantes:
-              raise RuntimeError(
-                  f"Entidades faltantes: {sorted(faltantes)}"
-              )
-
-          resultado = {
-              "fuente": FUENTE,
-              "url_descarga": url,
-              "archivo_original": nombre,
-              "periodo_archivo": periodo,
-              "encabezado_fecha": str(celda(12, 3)),
-              "fecha_consulta": datetime.now(
-                  timezone.utc
-              ).isoformat(),
-              "estado_validacion": "Preliminar",
-              "fecha_corte_confirmada": False,
-              "total_entidades": len(entidades),
-              "entidades_directorio_encontradas": len(
-                  esperadas & entidades.keys()
-              ),
-              "entidades": list(entidades.values())
-          }
-
+              raise RuntimeError("No se encontraron archivos oficiales")
           carpeta = Path("datos/indicadores")
           carpeta.mkdir(parents=True, exist_ok=True)
+          candidatos = {}
+          # Consultar encabezados sin descargar el cuerpo de archivos ya guardados.
+          for identificador in ids:
+              url = ("https://www.superfinanciera.gov.co/loader.php?lServicio=Tools2"
+                     "&lTipo=descargas&lFuncion=descargar&idFile=" + identificador)
+              try:
+                  solicitud = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(solicitud, timeout=30) as respuesta:
+                      nombre = respuesta.headers.get_filename() or ""
+                      m = re.fullmatch(r"ig_(\d{4})_(0[1-9]|1[0-2])\.(zip|xls|xlsx)", nombre, re.I)
+                      if not m:
+                          continue
+                      periodo = m[1] + "-" + m[2]
+                      if periodo not in candidatos:
+                          candidatos[periodo] = (nombre, url)
+                      print("Archivo localizado:", nombre)
+              except Exception as error:
+                  print("Consulta fallida:", identificador, error)
+              if len(candidatos) >= 24:
+                  ultimo = max(candidatos)
+                  y, m = map(int, ultimo.split("-"))
+                  objetivo = {f"{(y*12+m-1-i)//12:04d}-{(y*12+m-1-i)%12+1:02d}" for i in range(24)}
+                  if objetivo <= candidatos.keys():
+                      break
+          if not candidatos:
+              raise RuntimeError("No se encontraron indicadores gerenciales")
+          ultimo = max(candidatos)
+          y, m = map(int, ultimo.split("-"))
+          objetivo = [f"{(y*12+m-1-i)//12:04d}-{(y*12+m-1-i)%12+1:02d}" for i in range(24)]
 
-          archivo = carpeta / f"{periodo}.json"
+          def procesar(periodo, nombre, url, contenido, ultimo):
+              if nombre.lower().endswith(".zip"):
+                  with zipfile.ZipFile(
+                      io.BytesIO(contenido)
+                  ) as comprimido:
 
-          if archivo.exists():
-              anterior = json.loads(
-                  archivo.read_text(encoding="utf-8")
+                      archivos = [
+                          n for n in comprimido.namelist()
+                          if re.fullmatch(
+                              rf"ig_{periodo.replace('-', '_')}"
+                              r"\.xlsx?",
+                              Path(n).name,
+                              re.IGNORECASE
+                          )
+                      ]
+
+                      if len(archivos) != 1:
+                          raise RuntimeError(
+                              "Contenido ZIP inesperado"
+                          )
+
+                      nombre = archivos[0]
+                      contenido = comprimido.read(nombre)
+
+              if nombre.lower().endswith(".xlsx"):
+                  libro = openpyxl.load_workbook(
+                      io.BytesIO(contenido),
+                      data_only=True
+                  )
+
+                  hoja = libro["Presentación"]
+
+                  filas = list(
+                      hoja.iter_rows(values_only=True)
+                  )
+
+                  def celda(fila, columna):
+                      return filas[fila - 1][columna - 1]
+
+                  columnas = hoja.max_column
+                  total_filas = hoja.max_row
+
+                  def fecha_celda(columna):
+                      valor = celda(12, columna)
+                      if isinstance(valor, datetime):
+                          return valor.date().isoformat()
+                      return str(valor)
+
+              else:
+                  libro = xlrd.open_workbook(
+                      file_contents=contenido
+                  )
+
+                  hoja = libro.sheet_by_name("Presentación")
+
+                  def celda(fila, columna):
+                      return hoja.cell_value(
+                          fila - 1, columna - 1
+                      )
+
+                  columnas = hoja.ncols
+                  total_filas = hoja.nrows
+
+                  def fecha_celda(columna):
+                      valor = hoja.cell(11, columna - 1)
+                      if valor.ctype == xlrd.XL_CELL_DATE:
+                          return xlrd.xldate_as_datetime(
+                              valor.value, libro.datemode
+                          ).date().isoformat()
+                      return str(valor.value)
+
+              encabezados = {
+                  2: "TIPO",
+                  6: "CODIGO",
+                  11: "NOMBRE DE LA ENTIDAD"
+              }
+
+              for fila, esperado in encabezados.items():
+                  if normalizar(celda(fila, 3)) != esperado:
+                      raise RuntimeError(
+                          f"Encabezado inesperado: fila {fila}"
+                      )
+
+              indicadores = {
+                  "cartera_vencida_millones": (
+                      "CARTERA Y LEASING VENCIDO POR MOROSIDAD",
+                      False
+                  ),
+                  "morosidad": (
+                      "MOROSIDAD", True
+                  ),
+                  "cobertura_morosidad": (
+                      "CUBRIMIENTO POR MOROSIDAD", True
+                  ),
+                  "calidad_cartera_con_castigos": (
+                      "INDICADOR DE CALIDAD DE CARTERA (CON CASTIGOS)",
+                      True
+                  ),
+                  "calidad_cartera": (
+                      "CALIDAD DE CARTERA", True
+                  ),
+                  "calidad_cartera_calificacion": (
+                      "CALIDAD DE CARTERA POR CALIFICACION", True
+                  ),
+                  "cobertura_cartera_cde": (
+                      "COBERTURA DE CARTERA C, D Y E", True
+                  )
+              }
+
+              ubicaciones = {}
+
+              for clave, (etiqueta, es_porcentaje) in indicadores.items():
+                  coincidencias = [
+                      fila
+                      for fila in range(13, total_filas + 1)
+                      if normalizar(celda(fila, 2)) == etiqueta
+                  ]
+
+                  if len(coincidencias) != 1:
+                      raise RuntimeError(
+                          f"Indicador ambiguo o ausente: {etiqueta}"
+                      )
+
+                  ubicaciones[clave] = (
+                      coincidencias[0], es_porcentaje
+                  )
+
+              entidades = {}
+
+              for columna in range(4, columnas + 1):
+                  tipo = entero(celda(2, columna))
+                  codigo = entero(celda(6, columna))
+
+                  if tipo not in (1, 2, 4):
+                      continue
+
+                  if codigo is None or codigo <= 0:
+                      continue
+
+                  identificador = f"{tipo}:{codigo}"
+
+                  if identificador in entidades:
+                      raise RuntimeError(
+                          f"Entidad duplicada: {identificador}"
+                      )
+
+                  registro = {
+                      "identificador": identificador,
+                      "tipo_entidad": tipo,
+                      "codigo_entidad": codigo,
+                      "nombre_entidad": str(
+                          celda(11, columna)
+                      ).strip(),
+                      "fecha_interna": fecha_celda(columna)
+                  }
+
+                  for clave, (fila, es_porcentaje) in ubicaciones.items():
+                      valor = celda(fila, columna)
+
+                      registro[clave] = (
+                          porcentaje(valor)
+                          if es_porcentaje
+                          else numero(valor)
+                      )
+
+                  registro["requiere_revision"] = (
+                      registro["morosidad"] in (None, 0)
+                      or registro["cobertura_morosidad"] in (None, 0)
+                  )
+
+                  entidades[identificador] = registro
+
+              esperadas = {
+                  "1:1", "1:2", "1:6", "1:7", "1:12",
+                  "1:13", "1:23", "1:30", "1:39",
+                  "1:43", "1:49", "1:51", "1:52",
+                  "1:53", "1:54", "1:55", "1:56",
+                  "1:57", "1:58", "1:59", "1:60",
+                  "1:62", "1:63", "1:65", "1:66",
+                  "1:67", "1:68", "2:11", "4:26",
+                  "4:31", "4:46", "4:108", "4:117",
+                  "4:118", "4:120", "4:121", "4:122",
+                  "4:127", "4:128", "4:129", "4:132"
+              }
+
+              faltantes = esperadas - entidades.keys()
+
+              if faltantes and periodo == ultimo:
+                  raise RuntimeError(
+                      f"Entidades faltantes: {sorted(faltantes)}"
+                  )
+
+              if not entidades or len(entidades) < 20:
+                  raise RuntimeError("Cobertura histórica insuficiente")
+
+              resultado = {
+                  "fuente": FUENTE,
+                  "url_descarga": url,
+                  "archivo_original": nombre,
+                  "periodo_archivo": periodo,
+                  "encabezado_fecha": str(celda(12, 3)),
+                  "fecha_consulta": datetime.now(
+                      timezone.utc
+                  ).isoformat(),
+                  "estado_validacion": "Preliminar",
+                  "fecha_corte_confirmada": False,
+                  "total_entidades": len(entidades),
+                  "entidades_directorio_encontradas": len(
+                      esperadas & entidades.keys()
+                  ),
+                  "entidades": list(entidades.values())
+              }
+
+              carpeta = Path("datos/indicadores")
+              carpeta.mkdir(parents=True, exist_ok=True)
+
+              archivo = carpeta / f"{periodo}.json"
+
+              if archivo.exists():
+                  anterior = json.loads(
+                      archivo.read_text(encoding="utf-8")
+                  )
+
+                  anterior.pop("fecha_consulta", None)
+
+                  comparable = dict(resultado)
+                  comparable.pop("fecha_consulta", None)
+
+                  if anterior == comparable:
+                      print("Sin cambios en los indicadores")
+                      return
+
+              archivo.write_text(
+                  json.dumps(
+                      resultado,
+                      ensure_ascii=False,
+                      indent=2,
+                      allow_nan=False
+                  ),
+                  encoding="utf-8"
               )
 
-              anterior.pop("fecha_consulta", None)
+              print("Periodo:", periodo)
+              print("Total entidades:", len(entidades))
+              print("Cobertura del directorio:", len(esperadas & entidades.keys()))
+              print("Archivo generado:", archivo)
+              print("Estado: preliminar, pendiente de validar fecha")
 
-              comparable = dict(resultado)
-              comparable.pop("fecha_consulta", None)
-
-              if anterior == comparable:
-                  print("Sin cambios en los indicadores")
-                  raise SystemExit(0)
-
-          archivo.write_text(
-              json.dumps(
-                  resultado,
-                  ensure_ascii=False,
-                  indent=2,
-                  allow_nan=False
-              ),
-              encoding="utf-8"
-          )
-
-          print("Periodo:", periodo)
-          print("Total entidades:", len(entidades))
-          print("Cobertura del directorio:", len(esperadas))
-          print("Archivo generado:", archivo)
-          print("Estado: preliminar, pendiente de validar fecha")
+          fallos = {}
+          for periodo in objetivo:
+              archivo = carpeta / f"{periodo}.json"
+              if archivo.exists() and periodo != ultimo:
+                  print("Periodo ya almacenado:", periodo)
+                  continue
+              if periodo not in candidatos:
+                  fallos[periodo] = "Archivo no localizado"
+                  continue
+              nombre, url = candidatos[periodo]
+              try:
+                  contenido, nombre_real = descargar(url)
+                  if nombre_real != nombre:
+                      raise RuntimeError("Nombre de archivo cambiado")
+                  procesar(periodo, nombre, url, contenido, ultimo)
+              except Exception as error:
+                  fallos[periodo] = str(error)
+                  print("Periodo no actualizado:", periodo, error)
+          print("Periodos almacenados:", sum((carpeta / f"{p}.json").exists() for p in objetivo), "de 24")
+          print("Incidencias:", json.dumps(fallos, ensure_ascii=False))
+          if fallos:
+              with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as resumen:
+                  resumen.write("### Periodos con incidencias\n" + "\n".join(f"- {p}: {e}" for p,e in fallos.items()))
+              print("::warning::Hay periodos pendientes de recuperación o revisión")
+          if not (carpeta / f"{ultimo}.json").exists():
+              raise RuntimeError("No se pudo obtener el periodo más reciente")
 
           PY
 
